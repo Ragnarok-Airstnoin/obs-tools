@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>スクショ</title>
+<style>
+  body { margin:0; padding:8px; background:#1d1f26; color:#eee; font:13px sans-serif; }
+  .row { display:flex; gap:8px; flex-wrap:wrap; }
+  .shot { flex:1; min-width:100px; padding:16px 8px; border:0; border-radius:6px; color:#fff; font-size:15px; font-weight:bold; cursor:pointer; }
+  .shot:active { filter:brightness(1.4); }
+  #program { background:#b3362d; }
+  #preview { background:#2d7a46; }
+  #status { margin:8px 0; word-break:break-all; }
+  input { width:140px; }
+</style>
+</head>
+<body>
+<div class="row">
+  <button class="shot" id="preview">📷 プレビュー</button>
+  <button class="shot" id="program">📷 本番</button>
+</div>
+<div id="status">未接続</div>
+<details>
+  <summary>接続設定</summary>
+  <p>ポート <input id="port" value="4455"></p>
+  <p>パスワード <input id="password" type="password"></p>
+  <button id="connect">保存して接続</button>
+</details>
+<script>
+const $ = id => document.getElementById(id);
+const status = text => { $('status').textContent = text; };
+const pending = new Map();
+let ws, ready = false, seq = 0;
+
+try {
+  $('port').value = localStorage.getItem('port') || '4455';
+  $('password').value = localStorage.getItem('password') || '';
+} catch (e) {}
+
+async function hash(text) {
+  const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+  return btoa(String.fromCharCode(...new Uint8Array(buf)));
+}
+
+function connect() {
+  if (ws) { ws.onclose = null; ws.close(); }
+  ready = false;
+  status('接続中…');
+  ws = new WebSocket('ws://127.0.0.1:' + $('port').value);
+  ws.onmessage = async event => {
+    const { op, d } = JSON.parse(event.data);
+    if (op === 0) {
+      const identify = { rpcVersion: 1, eventSubscriptions: 0 };
+      if (d.authentication) {
+        const secret = await hash($('password').value + d.authentication.salt);
+        identify.authentication = await hash(secret + d.authentication.challenge);
+      }
+      ws.send(JSON.stringify({ op: 1, d: identify }));
+    } else if (op === 2) {
+      ready = true;
+      status('接続OK');
+    } else if (op === 7) {
+      const p = pending.get(d.requestId);
+      if (!p) return;
+      pending.delete(d.requestId);
+      if (d.requestStatus.result) p.resolve(d.responseData || {});
+      else p.reject(new Error(d.requestStatus.comment || 'エラー ' + d.requestStatus.code));
+    }
+  };
+  ws.onclose = e => {
+    ready = false;
+    status(e.code === 4009 ? 'パスワードが違います' : '未接続（接続設定を確認）');
+    if (e.code !== 4009) setTimeout(connect, 3000);
+  };
+}
+
+function request(requestType, requestData) {
+  return new Promise((resolve, reject) => {
+    const requestId = String(++seq);
+    pending.set(requestId, { resolve, reject });
+    ws.send(JSON.stringify({ op: 6, d: { requestType, requestId, requestData } }));
+  });
+}
+
+function stamp() {
+  const t = new Date();
+  const p = (n, w = 2) => String(n).padStart(w, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}_${p(t.getHours())}-${p(t.getMinutes())}-${p(t.getSeconds())}-${p(t.getMilliseconds(), 3)}`;
+}
+
+async function shoot(kind) {
+  if (!ready) return status('未接続です');
+  const isProgram = kind === 'program';
+  const label = isProgram ? '本番' : 'プレビュー';
+  try {
+    const scene = await request(isProgram ? 'GetCurrentProgramScene' : 'GetCurrentPreviewScene');
+    const { recordDirectory } = await request('GetRecordDirectory');
+    const file = `${recordDirectory}/${stamp()}_${label}.png`;
+    await request('SaveSourceScreenshot', {
+      sourceName: scene.sceneName || scene.currentProgramSceneName || scene.currentPreviewSceneName,
+      imageFormat: 'png',
+      imageFilePath: file
+    });
+    status('保存: ' + file);
+  } catch (e) {
+    status(label + 'の撮影に失敗: ' + e.message);
+  }
+}
+
+$('program').onclick = () => shoot('program');
+$('preview').onclick = () => shoot('preview');
+$('connect').onclick = () => {
+  try {
+    localStorage.setItem('port', $('port').value);
+    localStorage.setItem('password', $('password').value);
+  } catch (e) {}
+  connect();
+};
+connect();
+</script>
+</body>
+</html>
