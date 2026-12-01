@@ -5,19 +5,24 @@ body{background:#1e1f22;color:#eee;font:13px sans-serif;margin:8px}
 fieldset,details{border:1px solid #555;border-radius:4px;margin:0 0 8px;padding:8px;min-width:0}
 summary{cursor:pointer}
 label,.label{display:block;margin-top:6px}
-input,select,button{width:100%;box-sizing:border-box;padding:5px;margin-top:2px;background:#2d2f34;color:#eee;border:1px solid #555;border-radius:4px}
+input,select,button,textarea{width:100%;box-sizing:border-box;padding:5px;margin-top:2px;background:#2d2f34;color:#eee;border:1px solid #555;border-radius:4px}
 button{margin-top:8px;cursor:pointer}
 .row{display:flex;gap:6px}.row button{flex:1;margin-top:0;background:#2f6fde;font-weight:bold;padding:9px 4px;word-break:keep-all}
 input[type=checkbox],input[type=radio]{width:auto;vertical-align:middle}
 .ratios{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center}.ratios label{margin:0;white-space:nowrap}
 .other{display:flex;gap:3px;align-items:center}input.num{width:5ch;margin:0;padding:3px;text-align:center}
 .adj{display:flex;gap:4px;align-items:center;margin-top:4px}.adj button{flex:1;margin:0;padding:4px 0}.adj output{width:5ch;text-align:center}
+.pair{display:flex;gap:6px}
 #log{white-space:pre-wrap;margin-top:8px}footer{text-align:right;color:#999;font-size:11px}
 </style></head><body>
 <fieldset><legend>クロップ</legend>
 <div class="row"><button id="run">指定シーンに<wbr>クロップ実行</button><button id="runPreview">プレビューシーンに<wbr>クロップ実行</button></div>
+<div class="label">モード</div>
+<div class="ratios"><label><input type="radio" name="mode" value="black" checked>黒色クロップ</label>
+<label><input type="radio" name="mode" id="modeSwitch" value="switch">Switch Onlineクロップ</label></div>
 <div class="label">アスペクト比</div>
 <div class="ratios">
+<label><input type="radio" name="ratio" id="ratioAuto" value="auto">自動</label>
 <label><input type="radio" name="ratio" value="4:3" checked>4:3</label>
 <label><input type="radio" name="ratio" value="3:2">3:2</label>
 <label><input type="radio" name="ratio" value="10:9">10:9</label>
@@ -33,9 +38,18 @@ input[type=checkbox],input[type=radio]{width:auto;vertical-align:middle}
 <div class="adj" data-side="Left"><span>左</span><button data-delta="-10">-10</button><button data-delta="-1">-1</button><output>-</output><button data-delta="1">+1</button><button data-delta="10">+10</button></div>
 <div class="adj" data-side="Right"><span>右</span><button data-delta="-10">-10</button><button data-delta="-1">-1</button><output>-</output><button data-delta="1">+1</button><button data-delta="10">+10</button></div>
 </fieldset>
+<details id="presets"><summary>セーブデータ</summary>
+<label>保存名<input id="presetName" placeholder="例: SFC ピクセルパーフェクト"></label>
+<button id="presetSave">現在のクロップを保存</button>
+<label>保存済み<select id="presetList"></select></label>
+<div class="pair"><button id="presetLoad">呼び出す</button><button id="presetDelete">削除</button></div>
+<label>バックアップ用データ(JSON)<textarea id="presetJson" rows="5" spellcheck="false"></textarea></label>
+<label>ファイルから読み込む<input id="presetFile" type="file" accept=".json,application/json"></label>
+<div class="pair"><button id="presetExport">エクスポート</button><button id="presetImport">インポート</button></div>
+</details>
 <details id="info" open><summary>シーン情報</summary>
 <button id="refresh">シーン一覧を更新</button>
-<label>対象ソース・シーン<select id="source"></select></label>
+<label>対象シーン<select id="source"></select></label>
 <label>出力先シーン<select id="scene"></select></label>
 <label>黒とみなす明るさ (0-255)<input id="threshold" type="number" min="0" max="255" value="24"></label>
 </details>
@@ -43,7 +57,7 @@ input[type=checkbox],input[type=radio]{width:auto;vertical-align:middle}
 <label>ポート<input id="port" value="4455"></label>
 <label>パスワード<input id="password" type="password"></label>
 <button id="connect">接続</button></details>
-<footer>v1.2.0</footer>
+<footer>v1.6.0</footer>
 <script>
 // URL末尾の #名前 ごとに設定を分けて保存する
 const STORE = "gamecrop" + location.hash;
@@ -56,6 +70,7 @@ let ws, seq = 0, ready = false; const pending = new Map();
 function load(){ try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } }
 function save(){ try { const o = {}; for (const k of KEYS) o[k] = $(k).type === "checkbox" ? $(k).checked : $(k).value;
   for (const k of ["source","scene"]) if (!o[k]) o[k] = load()[k];
+  o.mode = document.querySelector('input[name="mode"]:checked').value;
   o.ratio = document.querySelector('input[name="ratio"]:checked').value;
   localStorage.setItem(STORE, JSON.stringify(o)); } catch {} }
 
@@ -102,11 +117,10 @@ function fill(id, names){
 }
 async function refresh(){
   await connect();
-  const { inputs } = await req("GetInputList");
   const { scenes } = await req("GetSceneList");
   const sorted = list => list.sort((a, b) => a.localeCompare(b, "ja", { numeric: true }));
   const sceneNames = scenes.map(s => s.sceneName);
-  fill("source", sorted([...sceneNames, ...inputs.map(i => i.inputName)]));
+  fill("source", sorted([...sceneNames]));
   fill("scene", sorted([...sceneNames]));
   $("conn").open = false; save(); log("接続しました。");
 }
@@ -119,6 +133,30 @@ function detect(bright, w, h, th){
   const l = cols.findIndex(c => c > h*0.005), t = rows.findIndex(c => c > w*0.005);
   if (l < 0 || t < 0) throw new Error("暗すぎて検出できません。明るい場面で実行してください。");
   return [l, t, cols.findLastIndex(c => c > h*0.005)+1, rows.findLastIndex(c => c > w*0.005)+1];
+}
+// Switch Online: 周囲の模様(暗い)・左上のアイコン・下部の案内を除いて検出する
+function detectSwitch(bright, w, h, th){
+  const img = bright.slice(), sx = w/1920, sy = h/1080;
+  for (let y = 0; y < Math.round(135*sy); y++) img.fill(0, y*w, y*w + Math.round(200*sx)); // アイコン
+  img.fill(0, Math.round(1026*sy)*w); // 下部の案内
+  // 模様より明るい部分で大枠をつかみ、黒の隙間に当たるまで外へ広げる
+  let [l, t, r, b] = detect(img, w, h, Math.max(th, 48));
+  const lit = (from, step, count, min) => {
+    let n = 0;
+    for (let i = 0; i < count; i++) if (img[from + i*step] > th) n++;
+    return n > min;
+  };
+  const col = x => lit(t*w + x, w, b - t, h*0.005);
+  const row = y => lit(y*w + l, 1, r - l, w*0.005);
+  while (l > 0 && col(l-1)) l--;
+  while (r < w && col(r)) r++;
+  while (t > 0 && row(t-1)) t--;
+  while (b < h && row(b)) b++;
+  // ゲーム画面は (960, 513) を中心に表示されるため左右・上下をそろえる
+  const cx = Math.round(960*sx), cy = Math.round(513*sy);
+  const halfW = Math.min(Math.max(cx - l, r - cx), cx, w - cx);
+  const halfH = Math.min(Math.max(cy - t, b - cy), cy, h - cy);
+  return [cx - halfW, cy - halfH, cx + halfW, cy + halfH];
 }
 function fitAspect([l, t, r, b], ratio, W, H){
   let h = b - t, w = Math.round(h*ratio);
@@ -164,10 +202,12 @@ async function trimScene(sourceName, right, bottom){
 async function run(preview){
   if (!ready) await refresh();
   const source = $("source").value;
-  if (!source) throw new Error("対象ソース・シーンを選択してください。");
+  if (!source) throw new Error("対象シーンを選択してください。");
   const selected = document.querySelector('input[name="ratio"]:checked').value;
-  const [a, b] = (selected === "other" ? [$("ratioW").value, $("ratioH").value] : selected.split(":")).map(Number), ratio = a/b;
-  if (!(ratio > 0 && isFinite(ratio))) throw new Error("比率の2つの欄に、0より大きい数値を入力してください。");
+  const auto = selected === "auto"; // 検出した範囲の比率をそのまま使う
+  const [a, b] = (selected === "other" ? [$("ratioW").value, $("ratioH").value] : selected.split(":")).map(Number);
+  let ratio = a/b;
+  if (!auto && !(ratio > 0 && isFinite(ratio))) throw new Error("比率の2つの欄に、0より大きい数値を入力してください。");
   // 対象シーンは検出前に確定する(検出中の切り替えに影響されない)
   let sceneName = $("scene").value, itemId;
   if (preview) {
@@ -180,13 +220,15 @@ async function run(preview){
     if (sceneName === source) throw new Error("対象と作成先に同じシーンは指定できません。");
     const { sceneItems } = await req("GetSceneItemList", { sceneName });
     if (sceneItems.some(i => i.sourceName !== source))
-      throw new Error("出力先に他のソースがあります。専用のシーンを指定してください。");
+      throw new Error("出力先に他の素材があります。専用のシーンを指定してください。");
   }
   save(); log("検出中…");
   const { merged, w, h } = await capture(source);
-  let box = detect(merged, w, h, Number($("threshold").value));
+  const find = document.querySelector('input[name="mode"]:checked').value === "switch" ? detectSwitch : detect;
+  let box = find(merged, w, h, Number($("threshold").value));
   const found = `検出範囲: ${box.join(", ")}`;
-  if (!$("stretch").checked) box = fitAspect(box, ratio, w, h);
+  if (auto) ratio = (box[2] - box[0]) / (box[3] - box[1]);
+  else if (!$("stretch").checked) box = fitAspect(box, ratio, w, h);
   const [l, t, r, btm] = box;
   const { baseWidth: cw, baseHeight: ch } = await req("GetVideoSettings");
   let ow = ch*ratio, oh = ch;
@@ -210,7 +252,7 @@ let queue = Promise.resolve();
 async function adjust(row, delta){
   if (!ready) await refresh();
   const source = $("source").value;
-  if (!source) throw new Error("対象ソース・シーンを選択してください。");
+  if (!source) throw new Error("対象シーンを選択してください。");
   let sceneName = $("scene").value;
   if ($("adjPreview").checked) {
     const { studioModeEnabled } = await req("GetStudioModeEnabled");
@@ -231,6 +273,115 @@ for (const button of document.querySelectorAll(".adj button"))
   button.onclick = () => queue = queue
     .then(() => adjust(button.parentElement, Number(button.dataset.delta)))
     .catch(e => log("エラー: " + e.message));
+// セーブデータは全ドック(#1, #2...)で共有する
+const PRESETS = "gamecrop_presets";
+const SIDES = ["Top", "Bottom", "Left", "Right"];
+function readPresets(){ try { return JSON.parse(localStorage.getItem(PRESETS)) || {}; } catch { return {}; } }
+function showPresets(want = $("presetList").value){
+  const names = Object.keys(readPresets()).sort((a, b) => a.localeCompare(b, "ja", { numeric: true }));
+  $("presetList").replaceChildren(new Option("選択してください", ""), ...names.map(n => new Option(n, n)));
+  $("presetList").value = names.includes(want) ? want : "";
+}
+function writePresets(data){
+  try { localStorage.setItem(PRESETS, JSON.stringify(data)); }
+  catch { throw new Error("セーブデータを書き込めませんでした。"); }
+}
+async function selectedScenes(){
+  if (!ready) await refresh();
+  const source = $("source").value, sceneName = $("scene").value;
+  if (!source || !sceneName) throw new Error("対象シーンと出力先シーンを選択してください。");
+  if (source === sceneName) throw new Error("対象と出力先に同じシーンは指定できません。");
+  return { source, sceneName };
+}
+async function savePreset(){
+  const name = $("presetName").value.trim();
+  if (!name) throw new Error("保存名を入力してください。");
+  const { source, sceneName } = await selectedScenes();
+  const sceneItemId = await getItem(sceneName, source, false);
+  const t = (await req("GetSceneItemTransform", { sceneName, sceneItemId })).sceneItemTransform;
+  if (t.boundsType !== "OBS_BOUNDS_STRETCH") throw new Error("先にクロップを実行してください。");
+  const data = readPresets(), existed = Object.hasOwn(data, name);
+  data[name] = { width: t.boundsWidth, height: t.boundsHeight,
+    sourceWidth: t.sourceWidth, sourceHeight: t.sourceHeight };
+  for (const side of SIDES) data[name]["crop" + side] = t["crop" + side];
+  writePresets(data); showPresets(name);
+  log(`${existed ? "上書き保存" : "保存"}: ${name}`);
+}
+async function loadPreset(){
+  const name = $("presetList").value, preset = readPresets()[name];
+  if (!preset) throw new Error("呼び出すセーブデータを選択してください。");
+  const { source, sceneName } = await selectedScenes();
+  const { sceneItems } = await req("GetSceneItemList", { sceneName });
+  if (sceneItems.some(i => i.sourceName !== source))
+    throw new Error("出力先に他の素材があります。専用のシーンを指定してください。");
+  const { baseWidth, baseHeight } = await req("GetVideoSettings");
+  if (preset.width > baseWidth || preset.height > baseHeight)
+    throw new Error("保存時よりキャンバスが小さいため呼び出せません。");
+  const sceneItemId = await getItem(sceneName, source, true);
+  const t = (await req("GetSceneItemTransform", { sceneName, sceneItemId })).sceneItemTransform;
+  if (t.sourceWidth !== preset.sourceWidth || t.sourceHeight !== preset.sourceHeight)
+    throw new Error("保存時と対象シーンの解像度が違います。");
+  const sceneItemTransform = { positionX: 0, positionY: 0, alignment: 5, rotation: 0,
+    boundsType: "OBS_BOUNDS_STRETCH", boundsAlignment: 0,
+    boundsWidth: preset.width, boundsHeight: preset.height };
+  for (const side of SIDES) sceneItemTransform["crop" + side] = preset["crop" + side];
+  await req("SetSceneItemTransform", { sceneName, sceneItemId, sceneItemTransform });
+  await trimScene(sceneName, Math.round(baseWidth - preset.width), Math.round(baseHeight - preset.height));
+  for (const row of document.querySelectorAll(".adj"))
+    row.querySelector("output").textContent = preset["crop" + row.dataset.side];
+  log(`呼び出し: ${name} → ${sceneName}`);
+}
+let deleteArmed = ""; // 誤操作防止のため、削除は2回押し
+async function deletePreset(){
+  const name = $("presetList").value, data = readPresets();
+  if (!Object.hasOwn(data, name)) throw new Error("削除するセーブデータを選択してください。");
+  if (deleteArmed !== name) { deleteArmed = name; log(`もう一度「削除」を押すと「${name}」を削除します。`); return; }
+  delete data[name]; writePresets(data); deleteArmed = ""; showPresets(); log(`削除: ${name}`);
+}
+function exportPresets(){
+  const data = readPresets(), count = Object.keys(data).length;
+  if (!count) throw new Error("書き出すセーブデータがありません。");
+  const json = JSON.stringify({ type: "obs-game-crop-presets", version: 1, presets: data }, null, 2);
+  $("presetJson").value = json;
+  $("presetJson").select();
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  link.download = "obs_game_crop_presets.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  log(`${count}件を書き出しました。ファイルが保存されない場合は、欄の内容をコピーして保存してください。`);
+}
+function importPresets(){
+  let file;
+  try { file = JSON.parse($("presetJson").value.replace(/^\uFEFF/, "")); }
+  catch { throw new Error("JSONを読み取れません。ファイルを選ぶか、内容を貼り付けてください。"); }
+  if (file?.type !== "obs-game-crop-presets" || !file.presets) throw new Error("このツールのセーブデータではありません。");
+  const keys = ["width", "height", "sourceWidth", "sourceHeight", ...SIDES.map(s => "crop" + s)];
+  const entries = Object.entries(file.presets);
+  // 1件でも壊れていたら、何も書き換えない
+  if (!entries.length || !entries.every(([name, p]) => name.trim() &&
+      keys.every(k => Number.isFinite(p?.[k]) && p[k] >= 0) && p.width >= 1 && p.height >= 1))
+    throw new Error("データが壊れているため、読み込みませんでした。");
+  const data = readPresets();
+  const overwritten = entries.filter(([name]) => Object.hasOwn(data, name)).length;
+  writePresets({ ...data, ...file.presets }); showPresets();
+  log(`${entries.length}件を読み込みました(うち上書き${overwritten}件)。`);
+}
+$("presetFile").onchange = async () => {
+  const file = $("presetFile").files[0];
+  if (!file) return;
+  $("presetJson").value = await file.text();
+  $("presetFile").value = "";
+  log("ファイルを読みました。「インポート」を押してください。");
+};
+for (const [id, fn] of [["presetExport", exportPresets], ["presetImport", importPresets], ["presetSave", savePreset], ["presetLoad", loadPreset], ["presetDelete", deletePreset]])
+  $(id).onclick = () => {
+    if (id !== "presetDelete") deleteArmed = "";
+    queue = queue.then(fn).catch(e => log("エラー: " + e.message));
+  };
+$("presetList").onchange = () => { deleteArmed = ""; $("presetName").value = $("presetList").value; };
+window.onstorage = () => showPresets();
+showPresets();
 const guard = (button, fn) => button.onclick = async () => {
   button.disabled = true;
   try { await fn(); } catch (e) { log("エラー: " + e.message); }
@@ -241,6 +392,9 @@ const saved = load();
 for (const k of KEYS) if (saved[k] !== undefined) $(k)[$(k).type === "checkbox" ? "checked" : "value"] = saved[k];
 const radio = document.querySelector(`input[name="ratio"][value="${saved.ratio}"]`);
 if (radio) radio.checked = true;
+if (saved.mode === "switch") $("modeSwitch").checked = true;
+// Switch Onlineは機種ごとに比率が違うため、切り替え時は「自動」にする
+$("modeSwitch").onchange = () => $("ratioAuto").checked = true;
 for (const id of ["ratioW", "ratioH"]) {
   $(id).oninput = () => {
     const [head, ...rest] = $(id).value.replace(/[^0-9.]/g, "").split(".");
